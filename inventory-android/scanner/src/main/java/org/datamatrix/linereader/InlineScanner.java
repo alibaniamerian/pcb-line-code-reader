@@ -37,7 +37,7 @@ public final class InlineScanner extends LinearLayout {
     private HandlerThread thread; private Handler cameraHandler;
     private CameraDevice camera; private CameraCaptureSession session; private ImageReader images; private CaptureRequest.Builder request;
     private CameraCharacteristics info; private Size size; private Rect activeArray; private Surface previewSurface;
-    private float sensorZoom = 1.5f; private volatile Rect crop; private volatile boolean running, torch, qr;
+    private float sensorZoom = 1.5f; private volatile Rect crop; private volatile boolean running, torch, qr, any;
     private volatile int generation, epoch; private long lastFrame; private boolean opening, wanted;
     private int squareScale, state = IDLE; private Listener listener;
 
@@ -100,9 +100,9 @@ public final class InlineScanner extends LinearLayout {
     }
     public boolean isRunning() { return wanted; }
 
-    /** Start (or switch) scanning for exactly one format: "DATA_MATRIX" or "QR_CODE". */
+    /** Start (or switch) scanning for "DATA_MATRIX", "QR_CODE", or "ANY" (QR first, then DataMatrix incl. the engraved-code fallback). */
     public void start(String format) {
-        qr = "QR_CODE".equals(format); epoch++; wanted = true; setState(IDLE); resume();
+        qr = "QR_CODE".equals(format); any = "ANY".equals(format); epoch++; wanted = true; setState(IDLE); resume();
     }
     /** Stop scanning and release the camera. */
     public void stop() { wanted = false; pause(); }
@@ -230,15 +230,19 @@ public final class InlineScanner extends LinearLayout {
             byte[] pixels = new byte[roi.width() * roi.height()]; Image.Plane plane = image.getPlanes()[0]; ByteBuffer source = plane.getBuffer();
             int stride = plane.getRowStride(), pixelStride = plane.getPixelStride();
             for (int y = 0; y < roi.height(); y++) for (int x = 0; x < roi.width(); x++) pixels[y * roi.width() + x] = source.get((roi.top + y) * stride + (roi.left + x) * pixelStride);
-            final boolean scanQr = qr; final int scanEpoch = epoch; ExecutorService work = decoder;
+            final boolean scanQr = qr, scanAny = any; final int scanEpoch = epoch; ExecutorService work = decoder;
             if (work == null) { analyzing.set(false); return; }
             work.execute(() -> {
                 try {
-                    String value = LineDecoder.decode(pixels, roi.width(), roi.height(), scanQr ? com.google.zxing.BarcodeFormat.QR_CODE : com.google.zxing.BarcodeFormat.DATA_MATRIX);
-                    if (value == null && !scanQr) value = MarkedDecoder.decode(getContext(), pixels, roi.width(), roi.height());
+                    String value = null; String format = scanQr ? "QR_CODE" : "DATA_MATRIX";
+                    if (scanAny) { value = LineDecoder.decode(pixels, roi.width(), roi.height(), com.google.zxing.BarcodeFormat.QR_CODE); format = "QR_CODE"; }
+                    if (value == null) { boolean dm = scanAny || !scanQr; if (dm) format = "DATA_MATRIX";
+                        value = LineDecoder.decode(pixels, roi.width(), roi.height(), dm ? com.google.zxing.BarcodeFormat.DATA_MATRIX : com.google.zxing.BarcodeFormat.QR_CODE);
+                        if (value == null && dm) value = MarkedDecoder.decode(getContext(), pixels, roi.width(), roi.height()); }
+                    final String decodedFormat = format;
                     if (value != null) {
                         final String decoded = value;
-                        ui.post(() -> { if (running && ticket == generation && scanEpoch == epoch && listener != null) listener.onCode(decoded, scanQr ? "QR_CODE" : "DATA_MATRIX"); });
+                        ui.post(() -> { if (running && ticket == generation && scanEpoch == epoch && listener != null) listener.onCode(decoded, decodedFormat); });
                     }
                 } catch (Exception e) { problem("Decode failed. Adjust focus or lighting and try again."); }
                 finally { analyzing.set(false); }

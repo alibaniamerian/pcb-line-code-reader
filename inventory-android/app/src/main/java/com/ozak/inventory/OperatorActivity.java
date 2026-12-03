@@ -93,7 +93,8 @@ public final class OperatorActivity extends Activity implements OperatorBridge.L
             @Override public void onReceivedHttpError(WebView v,WebResourceRequest r,WebResourceResponse e){if(r.isForMainFrame())bridge.disconnect("Sign-in page unavailable. Saved requests are retained.");}
             @Override public void onReceivedSslError(WebView v,SslErrorHandler h,SslError e){h.cancel();bridge.disconnect("Secure connection could not be verified.");}
         });
-        showConnection(true);web.loadUrl(BridgePolicy.PAGE);
+        lookupLaunch=getIntent().getBooleanExtra("lookup",false);
+        if(lookupLaunch){page="lookup";showControls();web.loadUrl(BridgePolicy.PAGE);}else{showConnection(true);web.loadUrl(BridgePolicy.PAGE);}
     }
     private void buildAppBar(){
         appBar=Ui.row(this);appBar.setBackgroundColor(Ui.NAVY);appBar.setElevation(Ui.dp(this,3));
@@ -108,8 +109,8 @@ public final class OperatorActivity extends Activity implements OperatorBridge.L
     private TextView barIcon(String glyph){TextView t=Ui.text(this,glyph,19,Color.WHITE,600);t.setGravity(Gravity.CENTER);t.setBackground(Ui.pressable(Ui.shape(this,0x1FFFFFFF,12,0)));
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(Ui.dp(this,40),Ui.dp(this,40));p.setMargins(Ui.dp(this,4),0,Ui.dp(this,4),0);t.setLayoutParams(p);return t;}
     private void showMenu(View anchor){
-        PopupMenu m=new PopupMenu(this,anchor);m.getMenu().add(0,1,0,"Sign in / connection");m.getMenu().add(0,2,1,"Refresh");m.getMenu().add(0,3,2,"Leave production controls");
-        m.setOnMenuItemClickListener(i->{if(i.getItemId()==1)showConnection(true);else if(i.getItemId()==2)refreshPage();else finish();return true;});m.show();
+        PopupMenu m=new PopupMenu(this,anchor);m.getMenu().add(0,1,0,"Sign in / connection");m.getMenu().add(0,2,1,"Refresh");m.getMenu().add(0,4,2,"Identify a code");m.getMenu().add(0,3,3,"Leave production controls");
+        m.setOnMenuItemClickListener(i->{if(i.getItemId()==1)showConnection(true);else if(i.getItemId()==2)refreshPage();else if(i.getItemId()==4)openLookup();else finish();return true;});m.show();
     }
     private void refreshPage(){
         if("orders".equals(page))loadOrders(false);else if("order".equals(page)){if(!read("ROUTE",null))read("PACKAGES",null);}
@@ -126,6 +127,7 @@ public final class OperatorActivity extends Activity implements OperatorBridge.L
             case "pcb":t="PCB stages";s=on+(route==null?"":" · route v"+route.optInt("route_version"));break;
             case "supplement":t="Supplemental reel";s=on;break;
             case "progress":t="Progress";s=on;break;
+            case "lookup":t="Identify code";s=liveLookup()?"live lookup":"printed label data";break;
             default:t="Production orders";s=session==null?"Not signed in":"Signed in · user "+actor;
         }
         appTitle.setText(t);appSub.setText(s);
@@ -215,6 +217,7 @@ public final class OperatorActivity extends Activity implements OperatorBridge.L
         if(liveOp==null||raw==null)return;long now=SystemClock.elapsedRealtime();
         if(scanBusy){if(raw.equals(lastCode))lastSeen=now;return;}
         boolean held=raw.equals(lastCode)&&now-lastSeen<SAME_CODE_HOLD_MS;lastCode=raw;lastSeen=now;if(held)return;
+        if("LOOKUP".equals(liveOp)){lookupCode(raw,format);return;}
         boolean board=StageRules.boardOperation(liveOp);
         if(raw.isEmpty()||raw.length()>4096||!(board?"DATA_MATRIX":"QR_CODE").equals(format)){liveState(InlineScanner.BAD,"Wrong code type — expected a "+(board?"PCB DataMatrix":"reel QR label")+". Nothing recorded.");if(!board){wrongReel(raw.length()>40?raw.substring(0,40)+"…":raw,"Wrong code type");render();}return;}
         {String lock=stepLock(liveStep);if(lock!=null){stopLive();say("Stage locked: "+lock);render();return;}}
@@ -296,6 +299,128 @@ public final class OperatorActivity extends Activity implements OperatorBridge.L
         else if(status>=500||status<200)liveState(InlineScanner.BAD,"Result unknown for "+code+". Check the saved request before scanning again.");
         else{liveState(InlineScanner.BAD,"Rejected: "+code+"\n"+error(data)+" — nothing recorded.");if(!StageRules.boardOperation(op))wrongReel(code,"Rejected by server: "+error(data));}
     }
+    // ---- Identify code (CODE_LOOKUP, read-only) ----
+    /** Latest identified codes, newest first. Each entry: raw, format, at, kind, code, label[], query, state, live, error. */
+    private final List<JSONObject> lookups=new ArrayList<>(); private JSONObject lookupInFlight; private boolean lookupLaunch;
+    private static final String[][] LABEL_KEYS={{"ID","Package"},{"PN","Part number"},{"OZ","OZCODE"},{"Q","Quantity"},{"T","Type"},{"N","Source"},{"W","Warehouse"},{"L","Location"},{"LN","Location name"},{"LOT","Lot"},{"DC","Date code"},{"ORIGIN","Origin"}};
+    /** Live lookup only when connected and the server advertises "code-lookup". */
+    private boolean liveLookup(){return bridge!=null&&bridge.connected()&&bridge.advertised("code-lookup");}
+    private void openLookup(){page="lookup";stopLive();showControls();}
+    private void startLookupScan(){
+        liveOp="LOOKUP";liveStep=null;liveStation=null;scanContext=null;boardDraft=null;boardContext=null;scanBusy=false;lastCode="";deferredScan=null;
+        liveThickness.setVisibility(View.GONE);hideResult();livePanel.setVisibility(View.VISIBLE);
+        scanner.setBadge("QR + DataMatrix · identify");scanner.setPreviewHeightDp(220);
+        liveState(InlineScanner.IDLE,"Place any OZAK code inside the square.\nReel labels (QR) and PCB codes (DataMatrix) are detected automatically.");
+        if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{Manifest.permission.CAMERA},83);
+        scanner.start("ANY");render();
+    }
+    /** Printed key=value lines of an OZAK label, in label order. */
+    private static JSONArray labelFields(String raw){
+        JSONArray out=new JSONArray();Map<String,String> found=new LinkedHashMap<>();
+        for(String line:raw.split("\\r?\\n")){int i=line.indexOf('=');if(i>0)found.put(line.substring(0,i).trim(),line.substring(i+1).trim());}
+        for(String[] k:LABEL_KEYS)if(found.containsKey(k[0])&&!found.get(k[0]).isEmpty())out.put(new JSONArray().put(k[1]).put(found.remove(k[0])));
+        for(Map.Entry<String,String> e:found.entrySet())if(!e.getValue().isEmpty())out.put(new JSONArray().put(e.getKey()).put(e.getValue()));
+        return out;
+    }
+    private void lookupCode(String raw,String format){
+        try{
+            boolean qr="QR_CODE".equals(format);String id=qr?reelId(raw):null;boolean pcbOk=!qr&&raw.matches("[A-HJ-NP-Z]{3}[0-9]{5}");
+            JSONObject e=new JSONObject().put("raw",raw).put("format",format).put("at",new java.text.SimpleDateFormat("HH:mm:ss",Locale.US).format(new Date()))
+                .put("kind",id!=null?"PACKAGE":pcbOk?"PCB":"UNKNOWN").put("code",id!=null?id:raw.length()>60?raw.substring(0,60)+"…":raw);
+            if(id!=null)e.put("label",labelFields(raw));
+            lookups.add(0,e);while(lookups.size()>20)lookups.remove(lookups.size()-1);
+            if((id!=null||pcbOk)&&liveLookup()){
+                e.put("query",(id!=null?new JSONObject().put("scan_text",raw):new JSONObject().put("pcb_code",raw)).toString()).put("state","QUEUED");
+                liveState(InlineScanner.WAIT,(id!=null?"Package "+id:"PCB "+raw)+"\nAsking the server where it is…");pumpLookups();
+            }else{
+                e.put("state","LOCAL");
+                liveState(id!=null||pcbOk?InlineScanner.OK:InlineScanner.BAD,id!=null?"Package "+id+"\nPrinted label data below — not live":pcbOk?"PCB "+raw+"\nSign in with live lookup enabled to see its order and stage":"Not an OZAK code\n"+(qr?"QR":"DataMatrix")+" text shown below");
+            }
+        }catch(Exception ex){liveState(InlineScanner.BAD,"Could not read this code.");}
+        render();
+    }
+    /** Send the oldest queued lookup when the bridge is free (one request in flight). */
+    private void pumpLookups(){
+        if(lookupInFlight!=null||bridge==null||!bridge.connected()||bridge.busy())return;
+        for(int i=lookups.size()-1;i>=0;i--){JSONObject e=lookups.get(i);if(!"QUEUED".equals(e.optString("state")))continue;
+            try{JSONObject c=command("CODE_LOOKUP").put("query",new JSONObject(e.getString("query")));
+                if(bridge.send(c)){e.put("state","WAIT");lookupInFlight=e;}else e.put("state","ERR").put("error","Not sent — connection unavailable.");
+            }catch(Exception ex){try{e.put("state","ERR").put("error","Could not prepare the lookup.");}catch(Exception ignored){}}
+            return;}
+    }
+    private void lookupResult(int status,JSONObject data){
+        JSONObject e=lookupInFlight;lookupInFlight=null;if(e==null)return;
+        try{if(status==200){e.put("state","LIVE").put("live",data);liveState(InlineScanner.OK,lookupHeadline(e)+"\nLive from the server");}
+            else{e.put("state","ERR").put("error",error(data));liveState(InlineScanner.BAD,e.optString("code")+"\n"+error(data));}}catch(Exception ignored){}
+        render();poller.post(this::pumpLookups);
+    }
+    private static String joinPath(JSONObject o){JSONArray a=o==null?null:o.optJSONArray("location_path");if(a==null||a.length()==0)return o==null?"":o.optString("location");
+        StringBuilder b=new StringBuilder();for(int i=0;i<a.length();i++){if(b.length()>0)b.append(" › ");b.append(a.optString(i));}return b.toString();}
+    private static String txt(JSONObject o,String k){return o==null||o.isNull(k)?"":o.optString(k);}
+    /** One-line answer to "where is it / what is it doing now". */
+    private String lookupHeadline(JSONObject e){
+        JSONObject live=e.optJSONObject("live");if(live==null)return e.optString("kind")+" "+e.optString("code");
+        JSONObject pk=live.optJSONObject("package"),al=live.optJSONObject("allocation"),pcb=live.optJSONObject("pcb");
+        if(pk!=null){String where=txt(pk,"warehouse")+(joinPath(pk).isEmpty()?"":" › "+joinPath(pk));
+            if(pk.has("active")&&!pk.optBoolean("active",true))return "Inactive package · last at "+where;
+            if(al!=null)return "Reserved for "+txt(al,"order_number")+(txt(al,"line_name").isEmpty()?"":" · line "+txt(al,"line_name"))+" · "+where;
+            return "In stock · "+where;}
+        if(pcb!=null){JSONObject ord=pcb.optJSONObject("order");if(ord==null)ord=live.optJSONObject("order");
+            if(ord==null)return "PCB not entered in production · "+txt(pcb,"status");
+            JSONObject last=pcb.optJSONObject("last_step");if(last==null)last=live.optJSONObject("last_step");
+            return txt(ord,"order_number")+(last==null?" · entered":" · "+txt(last,"label")+(txt(last,"side").isEmpty()?"":" ("+txt(last,"side")+")"));}
+        return e.optString("code");
+    }
+    private void kv(LinearLayout c,String k,String v){if(v==null||v.trim().isEmpty())return;LinearLayout r=Ui.row(this);r.setGravity(Gravity.TOP);
+        TextView a=Ui.text(this,k,12.5f,Ui.MUTED,600);r.addView(a,new LinearLayout.LayoutParams(Ui.dp(this,112),-2));r.addView(Ui.text(this,v,13,Ui.TEXT,500),Ui.weight(1));c.addView(r,Ui.block(this,4));}
+    private void renderLookup(){
+        if(liveOp==null){LinearLayout c=addCard(10);LinearLayout top=Ui.row(this);top.addView(Ui.icon(this,"⌗",Ui.ORANGE_BG,44));
+            LinearLayout tt=new LinearLayout(this);tt.setOrientation(1);tt.setPadding(Ui.dp(this,12),0,0,0);
+            tt.addView(Ui.text(this,"Identify any code",16,Ui.TEXT,700));tt.addView(Ui.text(this,"Scan a reel label or a PCB code to see what it is and where it is now.",12.5f,Ui.MUTED,500));
+            top.addView(tt,Ui.weight(1));c.addView(top);c.addView(Ui.button(this,"⌗   Scan a code",Ui.PRIMARY,true,this::startLookupScan),Ui.block(this,12));}
+        if(bridge==null||!bridge.connected()){colored("Offline — showing printed label data only. Sign in for live location, order and process.",13,Ui.AMBER,Ui.AMBER_BG);button("Sign in",Ui.OUTLINE,true,()->showConnection(true));}
+        else if(!bridge.advertised("code-lookup"))colored("Live lookup is not enabled on the server yet — showing printed label data only.",13,Ui.NAVY2,Ui.BLUE_BG);
+        else colored("Live lookup on — location, order and process come from the server.",13,Ui.GREEN,Ui.GREEN_BG);
+        if(lookups.isEmpty()){text("No code scanned yet.",14);return;}
+        for(JSONObject e:lookups){
+            LinearLayout c=addCard(10);LinearLayout top=Ui.row(this);String kind=e.optString("kind");
+            top.addView(Ui.chip(this,kind,"UNKNOWN".equals(kind)?Ui.RED:Ui.NAVY2,"UNKNOWN".equals(kind)?Ui.RED_BG:Ui.BLUE_BG));
+            TextView code=Ui.oneLine(Ui.text(this,"  "+e.optString("code"),15,Ui.TEXT,800));top.addView(code,Ui.weight(1));top.addView(Ui.text(this,e.optString("at"),11.5f,Ui.FAINT,500));c.addView(top);
+            String st=e.optString("state");JSONObject live=e.optJSONObject("live");
+            if("LIVE".equals(st))c.addView(Ui.notice(this,lookupHeadline(e),Ui.GREEN,Ui.GREEN_BG),Ui.block(this,10));
+            else if("WAIT".equals(st)||"QUEUED".equals(st))c.addView(Ui.notice(this,"Asking the server…",Ui.AMBER,Ui.AMBER_BG),Ui.block(this,10));
+            else if("ERR".equals(st))c.addView(Ui.notice(this,e.optString("error"),Ui.RED,Ui.RED_BG),Ui.block(this,10));
+            if(live!=null){JSONObject pk=live.optJSONObject("package"),al=live.optJSONObject("allocation"),pcb=live.optJSONObject("pcb");
+                if(pk!=null){JSONObject item=pk.optJSONObject("item");
+                    kv(c,"Part",(item!=null?txt(item,"part_number"):txt(pk,"part_number"))+"  ·  "+(item!=null?txt(item,"ozcode"):txt(pk,"ozcode")));
+                    kv(c,"Description",item!=null?txt(item,"description"):txt(pk,"description"));
+                    kv(c,"Quantity",txt(pk,"current_quantity")+" "+txt(pk,"unit")+(txt(pk,"initial_quantity").isEmpty()?"":" of "+txt(pk,"initial_quantity")));
+                    kv(c,"Location",txt(pk,"warehouse")+(joinPath(pk).isEmpty()?"":" › "+joinPath(pk)));
+                    kv(c,"Status",txt(pk,"status")+(pk.has("active")&&!pk.optBoolean("active",true)?" · inactive":""));
+                    kv(c,"Source",txt(pk,"source")+(txt(pk,"purchase_order_number").isEmpty()?"":" · "+txt(pk,"purchase_order_number")));
+                    kv(c,"Lot / DC",(txt(pk,"manufacturer_lot")+" "+txt(pk,"date_code")).trim());}
+                if(al!=null){kv(c,"Order",txt(al,"order_number")+(txt(al,"order_status").isEmpty()?"":" · "+txt(al,"order_status")));
+                    kv(c,"Handover",(txt(al,"handover_status").isEmpty()?txt(al,"status"):txt(al,"handover_status"))+(txt(al,"line_name").isEmpty()?"":" · line "+txt(al,"line_name")));
+                    kv(c,"Receipt / check",(txt(al,"receipt_status")+" / "+txt(al,"check_status")).replaceAll("^ / | / $",""));
+                    kv(c,"Used",txt(al,"consumed_quantity").isEmpty()?"":txt(al,"consumed_quantity")+" of "+txt(al,"planned_quantity")+" planned");}
+                JSONArray hist=pk==null?null:pk.optJSONArray("history");if(hist==null)hist=live.optJSONArray("history");
+                for(int i=0;hist!=null&&i<hist.length()&&i<5;i++){JSONObject h=hist.optJSONObject(i);if(h!=null)kv(c,i==0?"History":"",txt(h,"action")+" · "+txt(h,"order_number")+" · "+txt(h,"quantity")+" · "+txt(h,"at"));}
+                if(pcb!=null){JSONObject item=pcb.optJSONObject("item"),ord=pcb.optJSONObject("order");if(ord==null)ord=live.optJSONObject("order");
+                    JSONObject last=pcb.optJSONObject("last_step");if(last==null)last=live.optJSONObject("last_step");
+                    kv(c,"Board",item==null?"":txt(item,"part_number")+"  ·  "+txt(item,"ozcode"));kv(c,"Serial",txt(pcb,"serial_number"));kv(c,"Status",txt(pcb,"status"));
+                    kv(c,"Location",txt(pcb,"warehouse")+(joinPath(pcb).isEmpty()?"":" › "+joinPath(pcb)));
+                    if(ord!=null)kv(c,"Order",txt(ord,"order_number")+(txt(ord,"order_status").isEmpty()?"":" · "+txt(ord,"order_status"))+(txt(ord,"mode").isEmpty()?"":" · "+txt(ord,"mode")));
+                    if(last!=null)kv(c,"Last stage",txt(last,"label")+(txt(last,"side").isEmpty()?"":" ("+txt(last,"side")+")")+(txt(last,"outcome").isEmpty()?"":" · "+txt(last,"outcome"))+(txt(last,"station_name").isEmpty()?"":" · "+txt(last,"station_name"))+(txt(last,"recorded_at").isEmpty()?"":" · "+txt(last,"recorded_at")));
+                    JSONObject prog=pcb.optJSONObject("progress");if(prog==null)prog=pcb;
+                    kv(c,"Next",txt(prog,"next_expected_step")+(txt(prog,"expected_side").isEmpty()?"":" ("+txt(prog,"expected_side")+")"));
+                    kv(c,"Quality",txt(prog,"quality_status")+(prog.has("route_completed")?(prog.optBoolean("route_completed")?" · route complete":" · route incomplete"):""));}}
+            JSONArray label=e.optJSONArray("label");
+            if(label!=null&&label.length()>0){TextView h=Ui.text(this,"FROM LABEL (PRINTED) — NOT LIVE",11,Ui.FAINT,700);h.setLetterSpacing(0.05f);c.addView(h,Ui.block(this,12));
+                for(int i=0;i<label.length();i++){JSONArray kvp=label.optJSONArray(i);if(kvp!=null)kv(c,kvp.optString(0),kvp.optString(1));}}
+            else if("UNKNOWN".equals(e.optString("kind"))){TextView raw=Ui.text(this,e.optString("raw"),12,Ui.MUTED,500);raw.setMaxLines(6);raw.setTextIsSelectable(true);c.addView(raw,Ui.block(this,8));}
+        }
+        button("Clear list",Ui.TEXT_BTN,true,()->{lookups.clear();render();});
+    }
     private void showConnection(boolean reload){if(liveOp!=null)stopLive();connection.setVisibility(View.VISIBLE);scroll.setVisibility(View.GONE);updateAppBar();if(reload&&bridge!=null&&!bridge.connected())web.loadUrl(BridgePolicy.PAGE);}
     private void showControls(){connection.setVisibility(View.GONE);scroll.setVisibility(View.VISIBLE);render();}
     private boolean pending(){return journal!=null&&journal.pending();}
@@ -305,10 +430,10 @@ public final class OperatorActivity extends Activity implements OperatorBridge.L
     @Override public void ready(JSONObject s){try{session=s;actor=s.getJSONObject("user").getLong("id");retryAvailable=false;pollInFlight=false;
         // On a mode change, drop the cached list so PACKAGES is reloaded; PENDING rows then need fresh checks (no upload of local greens).
         boolean server=bridge.allowed("REEL_CHECK");if(server!=serverCheckMode){serverCheckMode=server;packagesOrder=0;packages=new JSONArray();if(liveOp!=null&&!StageRules.boardOperation(liveOp))stopLive();}say("Connected. Choose an order; no order is selected automatically.");showControls();if(!pending())loadOrders(false);}catch(Exception e){disconnected("Invalid session details.");}}
-    @Override public void disconnected(String reason){retryAvailable=false;pollInFlight=false;if(deferredScan!=null&&liveOp!=null){deferredScan=null;liveState(InlineScanner.BAD,"Not sent — connection lost.\nReconnect and scan again.");}deferredScan=null;say(reason);
+    @Override public void disconnected(String reason){retryAvailable=false;pollInFlight=false;if(lookupInFlight!=null){try{lookupInFlight.put("state","ERR").put("error","Connection lost — scan again after signing in.");}catch(Exception ignored){}lookupInFlight=null;}if(deferredScan!=null&&liveOp!=null){deferredScan=null;liveState(InlineScanner.BAD,"Not sent — connection lost.\nReconnect and scan again.");}deferredScan=null;say(reason);
         if(liveOp!=null&&scanBusy&&!destroying){scanBusy=false;boardDraft=null;hideResult();liveState(InlineScanner.BAD,reason);}
         if(!destroying&&body!=null)render();}
-    private JSONObject command(String op)throws JSONException{JSONObject c=new JSONObject().put("operation",op);if(order!=null&&!"ORDERS".equals(op)&&!"REQUEST_STATUS".equals(op))c.put("order_id",order.getLong("order_id"));return c;}
+    private JSONObject command(String op)throws JSONException{JSONObject c=new JSONObject().put("operation",op);if(order!=null&&!"ORDERS".equals(op)&&!"REQUEST_STATUS".equals(op)&&!"CODE_LOOKUP".equals(op))c.put("order_id",order.getLong("order_id"));return c;}
     private boolean read(String op,JSONObject query){if(!available())return false;try{JSONObject c=command(op);if(query!=null)c.put("query",query);if(bridge.send(c)){say("Loading "+op.toLowerCase(Locale.US).replace('_',' ')+"…");render();return true;}}catch(Exception e){say("Could not prepare the request.");}return false;}
     private void loadOrders(boolean more){if(!more)orders=new JSONArray();try{read("ORDERS",new JSONObject().put("after",more?nextOrders:0).put("limit",50));}catch(Exception e){say("Invalid order pagination.");}}
     private void select(JSONObject selected){if(!available())return;stopLive();packagesOrder=0;wrongReels.clear();recordedHere.clear();order=selected;route=null;proposal=null;packages=new JSONArray();progress=new JSONArray();page="order";read("ROUTE",null);}
@@ -435,7 +560,8 @@ public final class OperatorActivity extends Activity implements OperatorBridge.L
     private Button button(String title,int kind,boolean enabled,Runnable action){Button b=Ui.button(this,title,kind,enabled,action);body.addView(b,Ui.block(this,8));return b;}
     private void render(){
         if(destroying||body==null)return;body.removeAllViews();banner.setText(notice);banner.setVisibility(notice==null||notice.isEmpty()?View.GONE:View.VISIBLE);
-        if(liveOp!=null&&(order==null||!("pcb".equals(page)||"reels".equals(page))||reelLockedFor(liveOp)))stopLive();
+        if(liveOp!=null&&!"LOOKUP".equals(liveOp)&&(order==null||!("pcb".equals(page)||"reels".equals(page))||reelLockedFor(liveOp)))stopLive();
+        if("LOOKUP".equals(liveOp)&&!"lookup".equals(page))stopLive();
         updateAppBar();
         if(storageFailed)colored("Saved-request storage is unavailable. New submissions are disabled; you may leave.",13,Ui.RED,Ui.RED_BG);
         if(pending()){
@@ -448,6 +574,7 @@ public final class OperatorActivity extends Activity implements OperatorBridge.L
                 if(retryAvailable)c.addView(Ui.button(this,"Retry original saved request",Ui.OUTLINE,available(),()->new AlertDialog.Builder(this).setTitle("Retry the same request?").setMessage("The server found no committed result. Reuse the original request ID and exact payload?").setNegativeButton("Cancel",null).setPositiveButton("Retry original",(d,w)->retry()).show()),Ui.block(this,8));
             }else c.addView(Ui.text(this,"Sign in as the original operator to recover this request.",12.5f,Ui.AMBER,600),Ui.block(this,8));
         }
+        if("lookup".equals(page)){renderLookup();return;}
         if("orders".equals(page)){renderOrders();return;}
         if(order==null)return;
         if("order".equals(page)){renderDashboard();return;}
@@ -669,8 +796,9 @@ public final class OperatorActivity extends Activity implements OperatorBridge.L
     private void retry(){if(!available()||!pending()||!journal.belongs(actor)||!retryAvailable)return;try{JSONObject c=journal.command();if(!bridge.allowed(c.getString("operation"))){say("This operation is no longer permitted for this user.");return;}retryAvailable=false;bridge.send(c);say("Retrying the exact saved request. Awaiting server confirmation.");render();}catch(Exception e){say("Original request remains unresolved.");}}
     private void append(JSONArray target,JSONArray source)throws JSONException{for(int i=0;i<source.length();i++)target.put(source.getJSONObject(i));}
     private void runDeferred(){if(deferredScan==null||liveOp==null){deferredScan=null;return;}String[] d=deferredScan;deferredScan=null;lastCode="";liveCode(d[0],d[1]);}
-    @Override public void result(JSONObject sent,int status,JSONObject data){if(deferredScan!=null)poller.post(this::runDeferred);try{
+    @Override public void result(JSONObject sent,int status,JSONObject data){if(deferredScan!=null)poller.post(this::runDeferred);poller.post(this::pumpLookups);try{
         String op=sent.getString("operation");
+        if("CODE_LOOKUP".equals(op)){lookupResult(status,data);return;}
         if("PACKAGES".equals(op)&&pollInFlight){ // background refresh: quiet, never treats a failure as an empty list
             pollInFlight=false;
             if(status!=200){pollBackoffUntil=SystemClock.elapsedRealtime()+(status==429?retryAfterMs(data,60000):30000);return;}
@@ -726,7 +854,8 @@ public final class OperatorActivity extends Activity implements OperatorBridge.L
             else if(!StageRules.boardOperation(sent.optString("operation")))read("PACKAGES",null);
         }
     }
-    @Override public void onBackPressed(){if(connection.getVisibility()==View.VISIBLE){if(bridge.connected())showControls();else finish();return;}if(liveOp!=null){stopLive();render();return;}
+    @Override public void onBackPressed(){if(connection.getVisibility()==View.VISIBLE){if(bridge.connected()||"lookup".equals(page))showControls();else finish();return;}if("lookup".equals(page)){stopLive();if(lookupLaunch){finish();return;}page=order==null?"orders":"order";render();return;}
+        if(liveOp!=null){stopLive();render();return;}
         if("order".equals(page)){page="orders";render();}else if(!"orders".equals(page)){page="order";proposal=null;render();}else finish();}
     @Override protected void onResume(){super.onResume();resumed=true;if(scanner!=null)scanner.resume();schedulePoll(POLL_MS);}
     @Override protected void onPause(){resumed=false;poller.removeCallbacks(pollTick);if(scanner!=null)scanner.pause();super.onPause();}

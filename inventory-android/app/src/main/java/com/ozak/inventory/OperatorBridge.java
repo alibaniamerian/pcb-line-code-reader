@@ -13,7 +13,7 @@ final class OperatorBridge {
         void result(JSONObject command,int status,JSONObject body);
         void disconnected(String reason);
     }
-    static final Set<String> READS=new HashSet<>(Arrays.asList("SESSION","ORDERS","ROUTE","PROGRESS","PACKAGES","DELIVERED_ITEMS","SUPPLEMENT_PROPOSAL","REQUEST_STATUS","BOARD_CONTEXT"));
+    static final Set<String> READS=new HashSet<>(Arrays.asList("SESSION","ORDERS","ROUTE","PROGRESS","PACKAGES","DELIVERED_ITEMS","SUPPLEMENT_PROPOSAL","REQUEST_STATUS","BOARD_CONTEXT","CODE_LOOKUP"));
     static final Map<String,String> WRITES=new HashMap<>();
     static {WRITES.put("PCB_ENTRY","pcb-entry");WRITES.put("STAGE_PASSAGE","stage-passages");WRITES.put("PACKAGE_RECEIPT","package-receipts");WRITES.put("SUPPLEMENT_RESERVE","supplement-reserve");WRITES.put("SUPPLEMENT_DELIVER","supplement-deliver");
         // Proposed server-side reel check. Only usable when the server advertises "reel-checks" in enabled_operations.
@@ -34,6 +34,8 @@ final class OperatorBridge {
     }
     boolean connected(){return !destroyed&&supported&&session!=null&&proxy!=null&&BridgePolicy.page(web.getUrl());}
     boolean busy(){return correlation!=null;}
+    /** True when READY listed this capability in enabled_operations (e.g. "code-lookup", "reel-checks"). */
+    boolean advertised(String capability){return permissions.contains(capability);}
     boolean allowed(String operation){return READS.contains(operation)||(WRITES.containsKey(operation)&&permissions.contains(WRITES.get(operation)));}
     void disconnect(String reason){if(session!=null)retired.add(session);session=null;proxy=null;correlation=null;command=null;permissions.clear();handler.removeCallbacksAndMessages(null);listener.disconnected(reason);}
     void location(){if(!BridgePolicy.page(web.getUrl()))disconnect("Sign in and approve the app connection. Saved requests are retained.");}

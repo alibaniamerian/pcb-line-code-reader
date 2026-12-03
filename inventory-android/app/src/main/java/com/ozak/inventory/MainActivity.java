@@ -76,9 +76,8 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(-1, -2); cp.topMargin = -Ui.dp(this, 44); page.addView(content, cp);
         homeCard(content, "🏭", Ui.BLUE_BG, "Production controls", "Sign in, choose an order, check reels and record PCB stages", true,
             () -> startActivity(new android.content.Intent(this, OperatorActivity.class)));
-        android.content.Intent scanner = new android.content.Intent().setClassName(this, "org.datamatrix.linereader.InventoryScannerActivity");
-        homeCard(content, "⌗", Ui.ORANGE_BG, "Code scanner", "Read a PCB DataMatrix or QR on this phone. Nothing is sent", scanner.resolveActivity(getPackageManager()) != null,
-            () -> startActivityForResult(scanner, 81));
+        homeCard(content, "⌗", Ui.ORANGE_BG, "Code scanner", "Scan a reel label or PCB code to see what it is and where it is", true,
+            () -> startActivity(new android.content.Intent(this, OperatorActivity.class).putExtra("lookup", true)));
         homeCard(content, "⚙", Ui.GREY_BG, "Settings", "Sign-in data on this phone", true, this::showSettings);
         TextView foot = Ui.text(this, "Check every reel of the order first. PCB stages unlock when all reference reels are green; boards are then recorded automatically. Scanning never consumes material or finishes production.", 12, Ui.MUTED, 500);
         foot.setGravity(android.view.Gravity.CENTER); content.addView(foot, Ui.block(this, 20));
