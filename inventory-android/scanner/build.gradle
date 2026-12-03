@@ -15,7 +15,7 @@ chaquopy {
     defaultConfig {
         version '3.10'
         buildPython(System.getenv('PYTHON310') ?: 'python3.10')
-        pip { install 'numpy==1.26.2'; install 'opencv-python==4.5.1.48' }
+        pip { install 'numpy==1.26.2'; install 'opencv-contrib-python==4.5.1.48' }
     }
     sourceSets { main { srcDirs = ['../vendor/pcb-line-code-reader/python'] } }
 }
