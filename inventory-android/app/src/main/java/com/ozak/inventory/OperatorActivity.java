@@ -357,6 +357,8 @@ public final class OperatorActivity extends Activity implements OperatorBridge.L
     private static String joinPath(JSONObject o){JSONArray a=o==null?null:o.optJSONArray("location_path");if(a==null||a.length()==0)return o==null?"":o.optString("location");
         StringBuilder b=new StringBuilder();for(int i=0;i<a.length();i++){JSONObject seg=a.optJSONObject(i);String part=seg!=null?seg.optString("code"):a.optString(i);if(part.isEmpty())continue;if(b.length()>0)b.append(" › ");b.append(part);}return b.toString();}
     private static String txt(JSONObject o,String k){return o==null||o.isNull(k)?"":o.optString(k);}
+    /** ISO timestamp -> "yyyy-MM-dd HH:mm" in the phone's time zone; falls back to the raw text. */
+    private static String when(String iso){if(iso==null||iso.isEmpty())return "";try{return new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.US).format(Date.from(java.time.OffsetDateTime.parse(iso).toInstant()));}catch(Exception e){return iso.length()>16?iso.substring(0,16).replace('T',' '):iso;}}
     /** One-line answer to "where is it / what is it doing now". */
     private String lookupHeadline(JSONObject e){
         JSONObject live=e.optJSONObject("live");if(live==null)return e.optString("kind")+" "+e.optString("code");
@@ -404,13 +406,13 @@ public final class OperatorActivity extends Activity implements OperatorBridge.L
                     kv(c,"Receipt / check",(txt(al,"receipt_status")+" / "+txt(al,"check_status")).replaceAll("^ / | / $",""));
                     kv(c,"Used",txt(al,"consumed_quantity").isEmpty()?"":txt(al,"consumed_quantity")+" of "+txt(al,"planned_quantity")+" planned");}
                 JSONArray hist=pk==null?null:pk.optJSONArray("history");if(hist==null)hist=live.optJSONArray("history");
-                for(int i=0;hist!=null&&i<hist.length()&&i<5;i++){JSONObject h=hist.optJSONObject(i);if(h!=null)kv(c,i==0?"History":"",txt(h,"action")+" · "+txt(h,"order_number")+" · "+txt(h,"quantity")+" · "+txt(h,"at"));}
+                for(int i=0;hist!=null&&i<hist.length()&&i<5;i++){JSONObject h=hist.optJSONObject(i);if(h!=null)kv(c,i==0?"History":"",txt(h,"action")+" · "+txt(h,"order_number")+" · "+txt(h,"quantity")+" · "+when(txt(h,"at")));}
                 if(pcb!=null){JSONObject item=pcb.optJSONObject("item"),ord=pcb.optJSONObject("order");if(ord==null)ord=live.optJSONObject("order");
                     JSONObject last=pcb.optJSONObject("last_step");if(last==null)last=live.optJSONObject("last_step");
                     JSONObject bi=item!=null?item:pcb;kv(c,"Board",txt(bi,"part_number")+"  ·  "+txt(bi,"ozcode"));kv(c,"Description",txt(bi,"description"));kv(c,"Serial",txt(pcb,"serial_number"));kv(c,"Status",txt(pcb,"status"));
                     kv(c,"Location",txt(pcb,"warehouse")+(joinPath(pcb).isEmpty()?"":" › "+joinPath(pcb)));
                     if(ord!=null)kv(c,"Order",txt(ord,"order_number")+(txt(ord,"order_status").isEmpty()?"":" · "+txt(ord,"order_status"))+(txt(ord,"mode").isEmpty()?"":" · "+txt(ord,"mode")));
-                    if(last!=null)kv(c,"Last stage",txt(last,"label")+(txt(last,"side").isEmpty()?"":" ("+txt(last,"side")+")")+(txt(last,"outcome").isEmpty()?"":" · "+txt(last,"outcome"))+(txt(last,"station_name").isEmpty()?"":" · "+txt(last,"station_name"))+(txt(last,"recorded_at").isEmpty()?"":" · "+txt(last,"recorded_at")));
+                    if(last!=null)kv(c,"Last stage",txt(last,"label")+(txt(last,"side").isEmpty()?"":" ("+txt(last,"side")+")")+(txt(last,"outcome").isEmpty()?"":" · "+txt(last,"outcome"))+(txt(last,"station_name").isEmpty()?"":" · "+txt(last,"station_name"))+(txt(last,"recorded_at").isEmpty()?"":" · "+when(txt(last,"recorded_at"))));
                     JSONObject prog=pcb.optJSONObject("board_progress");if(prog==null)prog=pcb.optJSONObject("progress");if(prog==null)prog=pcb;
                     kv(c,"Next",txt(prog,"next_expected_step")+(txt(prog,"expected_side").isEmpty()?"":" ("+txt(prog,"expected_side")+")"));
                     kv(c,"Quality",txt(prog,"quality_status")+(prog.has("route_completed")?(prog.optBoolean("route_completed")?" · route complete":" · route incomplete"):""));}}

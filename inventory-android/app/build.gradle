@@ -9,8 +9,8 @@ android {
         applicationId 'com.ozak.inventory'
         minSdk 30
         targetSdk 36
-        versionCode 14
-        versionName '0.10.1-code-lookup-pilot'
+        versionCode 15
+        versionName '0.10.2-code-lookup-pilot'
         testInstrumentationRunner 'com.ozak.inventory.OperatorInstrumentation'
     }
     compileOptions {
