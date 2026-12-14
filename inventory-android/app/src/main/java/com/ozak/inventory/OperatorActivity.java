@@ -123,7 +123,7 @@ public final class OperatorActivity extends Activity implements OperatorBridge.L
         if(signIn){t="Sign in";s="Approve the app connection";}
         else switch(page){
             case "order":t=on;s=display(order==null?new JSONObject():order,"product_part_number");break;
-            case "reels":t="Reel check";s=on+" · "+(serverCheckMode?"server check":"local verification");break;
+            case "reels":t="Reel / tray check";s=on+" · "+(serverCheckMode?"server check":"local verification");break;
             case "pcb":t="PCB stages";s=on+(route==null?"":" · route v"+route.optInt("route_version"));break;
             case "supplement":t="Supplemental reel";s=on;break;
             case "progress":t="Progress";s=on;break;
@@ -178,7 +178,7 @@ public final class OperatorActivity extends Activity implements OperatorBridge.L
         }catch(Exception e){say("Invalid stage details from server. Refresh the route.");return;}
         liveOp=op;liveStep=scannedStep;liveStation=station;boardDraft=null;boardContext=null;rejectedStage=null;stageError=null;scanBusy=false;lastCode="";
         boolean board=StageRules.boardOperation(op);
-        liveTitle.setText((board?"Scanning: "+step.optInt("sequence")+". "+stageLabel(step)+" · Side: "+nullable(step,"side")+" · "+station.optString("name"):"Reel check · "+order.optString("order_number"))+"\n"+(board?"PCB DataMatrix — each valid board is recorded on the server automatically.":(serverCheckMode?"Reel QR label — each valid reel is checked on the server and shared with other operators.":"Reel QR label — LOCAL VERIFICATION on this phone only; nothing is sent to the server. Use one phone per order.")));
+        liveTitle.setText((board?"Scanning: "+step.optInt("sequence")+". "+stageLabel(step)+" · Side: "+nullable(step,"side")+" · "+station.optString("name"):"Reel / tray check · "+order.optString("order_number"))+"\n"+(board?"PCB DataMatrix — each valid board is recorded on the server automatically.":(serverCheckMode?"Reel or tray QR label — each valid package is checked on the server and shared with other operators.":"Reel or tray QR label — LOCAL VERIFICATION on this phone only; nothing is sent to the server. Use one phone per order.")));
         scanner.setBadge(board?"DataMatrix · "+step.optInt("sequence")+" "+stageLabel(step)+" · "+station.optString("name"):"QR · reel label · "+(serverCheckMode?"server":"local"));
         scanner.setPreviewHeightDp(board?220:240);
         liveThickness.setText("");liveThickness.setVisibility("STAGE_PASSAGE".equals(op)&&step.optBoolean("allows_paste_measurement")?View.VISIBLE:View.GONE);
@@ -211,6 +211,14 @@ public final class OperatorActivity extends Activity implements OperatorBridge.L
         String id=null;int count=0;for(String line:lines){String t=line.trim();if(t.startsWith("ID=")){count++;id=t.substring(3).trim();}}
         return count==1&&id!=null&&!id.isEmpty()&&id.length()<=40?id:null;
     }
+    /** Printed package type (the label's "T=" line, e.g. REEL, TRAY, CARTON), upper case; "" when absent or ambiguous. */
+    static String labelType(String raw){
+        if(raw==null)return "";String type=null;int count=0;
+        for(String line:raw.split("\\r?\\n")){String t=line.trim();if(t.startsWith("T=")){count++;type=t.substring(2).trim().toUpperCase(Locale.ROOT);}}
+        return count==1&&type!=null?type:"";
+    }
+    /** Server package type of a CODE_LOOKUP package ("package_type"), upper case; "" when not provided. PACKAGES has no type. */
+    static String packageType(JSONObject p){return p==null?"":p.optString("package_type","").trim().toUpperCase(Locale.ROOT);}
     private JSONObject packageByCode(String code){for(int i=0;i<packages.length();i++){JSONObject p=packages.optJSONObject(i);if(p!=null&&code.equals(p.optString("package_code")))return p;}return null;}
     /** Called for every decoded frame; ignores a code held in view and anything while a request is in flight. */
     private void liveCode(String raw,String format){
@@ -244,7 +252,9 @@ public final class OperatorActivity extends Activity implements OperatorBridge.L
         if(id==null){String shown=raw.split("\\r?\\n")[0];shown=shown.length()>40?shown.substring(0,40)+"…":shown;liveState(InlineScanner.BAD,"Not an OZAK package label (needs \"OZAK POWER\" and one ID= line).");wrongReel(shown,"Not an OZAK package label");render();return;}
         if(!reelsKnown()){liveState(InlineScanner.BAD,"Reference list not loaded yet. Refresh the packages and scan again.");return;}
         JSONObject known=packageByCode(id);
-        if(known==null){liveState(InlineScanner.BAD,"Not a reel of this order: "+id);wrongReel(id,"Not in this order's reference list");render();return;}
+        // A carton is never loaded (server: 422 CARTON_NOT_LOADABLE); the printed T= line tells it apart in both modes.
+        if("CARTON".equals(labelType(raw))){liveState(InlineScanner.BAD,"Carton "+id+" — not loadable.\nFill and scan a tray before loading ferrites (web: Production › Tray Fill).");wrongReel(id,"Carton — fill a tray first");render();return;}
+        if(known==null){liveState(InlineScanner.BAD,"Not a reel or tray of this order: "+id);wrongReel(id,"Not in this order's reference list");render();return;}
         if(isGreen(known,verified())){
             String by=serverCheckMode?" by user "+nullable(known,"checked_by_user_id")+" at "+nullable(known,"checked_at"):"";
             liveState(InlineScanner.BAD,"Already checked: "+id+by);wrongReel(id,"Duplicate — already checked"+by);render();return;}
@@ -258,7 +268,7 @@ public final class OperatorActivity extends Activity implements OperatorBridge.L
             return;
         }
         markVerified(id);int left=missingReels().size();
-        liveState(InlineScanner.OK,"Verified ✓ "+id+" · "+known.optString("part_number")+"\n"+(packages.length()-left)+" / "+packages.length()+(left==0?" — all reels verified, PCB stages unlocked.":" verified · "+left+" left"));
+        liveState(InlineScanner.OK,"Verified ✓ "+id+" · "+known.optString("part_number")+"\n"+(packages.length()-left)+" / "+packages.length()+(left==0?" — all reels / trays verified, PCB stages unlocked.":" verified · "+left+" left"));
         render();
     }
     private String expectation(JSONObject context,JSONObject step){
@@ -294,7 +304,7 @@ public final class OperatorActivity extends Activity implements OperatorBridge.L
         if(status>=200&&status<300&&p!=null&&p.has("pcb_code"))recordedHere.add(p.optString("step_id")+"|"+p.optString("pcb_code"));
         if(status>=200&&status<300&&reelCheck){JSONObject d=data.optJSONObject("data");
             if("ALREADY_RECORDED".equals(data.optString("outcome")))liveState(InlineScanner.OK,"Already checked: "+code+"\nby user "+(d==null?"?":nullable(d,"checked_by_user_id"))+" at "+(d==null?"?":nullable(d,"checked_at")));
-            else liveState(InlineScanner.OK,"Checked ✓ "+code+" (server)\nScan the next reel.");}
+            else liveState(InlineScanner.OK,"Checked ✓ "+code+" (server)\nScan the next reel or tray.");}
         else if(status>=200&&status<300)liveState(InlineScanner.OK,("ALREADY_RECORDED".equals(data.optString("outcome"))?"Already recorded (no duplicate): ":"Recorded ✓ ")+code+"\nScan the next code.");
         else if(status>=500||status<200)liveState(InlineScanner.BAD,"Result unknown for "+code+". Check the saved request before scanning again.");
         else{liveState(InlineScanner.BAD,"Rejected: "+code+"\n"+error(data)+" — nothing recorded.");if(!StageRules.boardOperation(op))wrongReel(code,"Rejected by server: "+error(data));}
@@ -378,7 +388,7 @@ public final class OperatorActivity extends Activity implements OperatorBridge.L
     private void renderLookup(){
         if(liveOp==null){LinearLayout c=addCard(10);LinearLayout top=Ui.row(this);top.addView(Ui.icon(this,"⌗",Ui.ORANGE_BG,44));
             LinearLayout tt=new LinearLayout(this);tt.setOrientation(1);tt.setPadding(Ui.dp(this,12),0,0,0);
-            tt.addView(Ui.text(this,"Identify any code",16,Ui.TEXT,700));tt.addView(Ui.text(this,"Scan a reel label or a PCB code to see what it is and where it is now.",12.5f,Ui.MUTED,500));
+            tt.addView(Ui.text(this,"Identify any code",16,Ui.TEXT,700));tt.addView(Ui.text(this,"Scan a reel or tray label, or a PCB code, to see what it is and where it is now.",12.5f,Ui.MUTED,500));
             top.addView(tt,Ui.weight(1));c.addView(top);c.addView(Ui.button(this,"⌗   Scan a code",Ui.PRIMARY,true,this::startLookupScan),Ui.block(this,12));}
         if(bridge==null||!bridge.connected()){colored("Offline — showing printed label data only. Sign in for live location, order and process.",13,Ui.AMBER,Ui.AMBER_BG);button("Sign in",Ui.OUTLINE,true,()->showConnection(true));}
         else if(!bridge.advertised("code-lookup"))colored("Live lookup is not enabled on the server yet — showing printed label data only.",13,Ui.NAVY2,Ui.BLUE_BG);
@@ -396,6 +406,7 @@ public final class OperatorActivity extends Activity implements OperatorBridge.L
                 if(pk!=null){JSONObject item=pk.optJSONObject("item");
                     kv(c,"Part",(item!=null?txt(item,"part_number"):txt(pk,"part_number"))+"  ·  "+(item!=null?txt(item,"ozcode"):txt(pk,"ozcode")));
                     kv(c,"Description",item!=null?txt(item,"description"):txt(pk,"description"));
+                    kv(c,"Type",packageType(pk));
                     kv(c,"Quantity",txt(pk,"current_quantity")+" "+txt(pk,"unit")+(txt(pk,"initial_quantity").isEmpty()?"":" of "+txt(pk,"initial_quantity")));
                     kv(c,"Location",txt(pk,"warehouse")+(joinPath(pk).isEmpty()?"":" › "+joinPath(pk)));
                     kv(c,"Status",txt(pk,"status")+(pk.has("active")&&!pk.optBoolean("active",true)?" · inactive":""));
@@ -495,7 +506,7 @@ public final class OperatorActivity extends Activity implements OperatorBridge.L
         List<String> blocking=new ArrayList<>(missing);for(String c:unmappedCodes)if(!blocking.contains(c))blocking.add(c);
         if(blocking.isEmpty()||overrideCovers(blocking))return null;
         if(missing.isEmpty())return unmappedCodes.size()+" package(s) have no side mapping ("+String.join(", ",unmappedCodes)+") — order data is incomplete. Report it, or override with a reason.";
-        return missing.size()+" of "+req.size()+(side==null?"":" "+side)+" reels not yet verified."+(unmappedCodes.isEmpty()?"":" "+unmappedCodes.size()+" package(s) have no side mapping — report it.");
+        return missing.size()+" of "+req.size()+(side==null?"":" "+side)+" reels / trays not yet verified."+(unmappedCodes.isEmpty()?"":" "+unmappedCodes.size()+" package(s) have no side mapping — report it.");
     }
     /** Lock reason for a route step. NONE = open, SIDE = that side's reels, ALL or unknown = all reels; no field = legacy whole-order rule. */
     private String stepLock(JSONObject step){
@@ -516,7 +527,7 @@ public final class OperatorActivity extends Activity implements OperatorBridge.L
         LinearLayout c=addCard(10);
         LinearLayout top=Ui.row(this);top.addView(Ui.icon(this,"🧵",Ui.GREEN_BG,38));
         LinearLayout tt=new LinearLayout(this);tt.setOrientation(1);tt.setPadding(Ui.dp(this,12),0,0,0);
-        tt.addView(Ui.text(this,"REELS",11.5f,Ui.MUTED,700));
+        tt.addView(Ui.text(this,"REELS / TRAYS",11.5f,Ui.MUTED,700));
         if(!reelsKnown()){tt.addView(Ui.text(this,"Loading reference list…",15,Ui.TEXT,600));top.addView(tt,Ui.weight(1));c.addView(top);return;}
         List<String> missing=missingReels();int total=packages.length(),done=total-missing.size();
         tt.addView(Ui.text(this,done+" / "+total+(total==0?"  no reference list":"  verified"),20,Ui.TEXT,800));top.addView(tt,Ui.weight(1));
@@ -545,7 +556,7 @@ public final class OperatorActivity extends Activity implements OperatorBridge.L
         if(o!=null)button("Remove reel-lock override",Ui.TEXT_BTN,true,()->{gatePrefs().edit().remove("order_"+order.optLong("order_id")).apply();if(liveOp!=null&&reelLockedFor(liveOp))stopLive();render();});
     }
     private void confirmReelOverride(List<String> missing){
-        EditText reason=new EditText(this);reason.setHint("Reason for starting PCB stages without all reels");
+        EditText reason=new EditText(this);reason.setHint("Reason for starting PCB stages without all reels / trays");
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Override reel lock?")
             .setMessage((missing.isEmpty()?"No reference reel list was returned by the server.":"Not yet received: "+String.join(", ",missing))+"\n\nThe override is stored only on this phone and is not sent to the server. A reel added later locks the stages again.")
             .setView(reason).setNegativeButton("Cancel",null).setPositiveButton("Override",null).create();
@@ -584,7 +595,7 @@ public final class OperatorActivity extends Activity implements OperatorBridge.L
             if(!sideGated()&&reelLock()!=null){
                 LinearLayout c=addCard(10);c.addView(Ui.text(this,"🔒  PCB stages are locked",16,Ui.TEXT,700));
                 c.addView(Ui.text(this,reelLock(),13,Ui.MUTED,500),Ui.block(this,6));
-                c.addView(Ui.button(this,"Go to reel check",Ui.PRIMARY,true,()->showPage("reels")),Ui.block(this,12));
+                c.addView(Ui.button(this,"Go to reel / tray check",Ui.PRIMARY,true,()->showPage("reels")),Ui.block(this,12));
                 renderLockControls();return;
             }
             if(!lastOutcome.isEmpty()&&liveOp==null)colored("Last server result: "+lastOutcome.replace("\n"," · "),13,Ui.MUTED,Ui.GREY_BG);
@@ -631,9 +642,9 @@ public final class OperatorActivity extends Activity implements OperatorBridge.L
             for(String side:gateSides()){List<JSONObject> req=requiredFor(side);int miss=missingOf(req).size();if(sb.length()>0)sb.append(" · ");sb.append(side.charAt(0)).append(side.substring(1).toLowerCase(Locale.US)).append(" ").append(req.size()-miss).append("/").append(req.size());
                 if(gateLock(side)==null)anyOpen=true;else if(firstLocked==null){firstLocked=side;firstMissing=miss;}}
             reelSub=sb.toString();pcbValue=firstLocked==null?stageCount+" stages":anyOpen?"Partly open":"Locked";
-            pcbSub=firstLocked==null?"All sides ready":firstLocked+(firstMissing>0?" · "+firstMissing+" reels left":" · side data missing");}
-        else{anyOpen=lock==null;pcbValue=lock==null?stageCount+" stages":"Locked";pcbSub=lock==null?"Ready to scan":(reelsKnown()?missing.size()+" reels left":"Waiting for reels");}
-        tile(r1,"🧵",Ui.GREEN_BG,"REELS",reelsKnown()?(total-missing.size())+" / "+total:"…",reelsKnown()&&total>0?(float)(total-missing.size())/total:-1,reelSub,route!=null,()->showPage("reels"),true);
+            pcbSub=firstLocked==null?"All sides ready":firstLocked+(firstMissing>0?" · "+firstMissing+" reels/trays left":" · side data missing");}
+        else{anyOpen=lock==null;pcbValue=lock==null?stageCount+" stages":"Locked";pcbSub=lock==null?"Ready to scan":(reelsKnown()?missing.size()+" reels/trays left":"Waiting for reels / trays");}
+        tile(r1,"🧵",Ui.GREEN_BG,"REELS / TRAYS",reelsKnown()?(total-missing.size())+" / "+total:"…",reelsKnown()&&total>0?(float)(total-missing.size())/total:-1,reelSub,route!=null,()->showPage("reels"),true);
         tile(r1,anyOpen?"▦":"🔒",anyOpen?Ui.BLUE_BG:Ui.GREY_BG,"PCB STAGES",pcbValue,-1,pcbSub,pcbAllowed,()->showPage("pcb"),false);
         tile(r2,"＋",Ui.ORANGE_BG,"SUPPLEMENT","Request",-1,"Extra reel for this order",route!=null&&bridge.allowed("SUPPLEMENT_RESERVE"),()->showPage("supplement"),true);
         tile(r2,"↗",Ui.BLUE_BG,"PROGRESS","Boards",-1,"Quantity "+order.optInt("quantity"),route!=null,()->showPage("progress"),false);
@@ -703,7 +714,7 @@ public final class OperatorActivity extends Activity implements OperatorBridge.L
     /** Reel page: summary, scan action, filter and the reference list (green = verified, ring = pending, red = wrong scan). */
     private void renderPackages(){
         renderReelSummary(liveOp==null);
-        if(liveOp==null)button("⌗   Scan reels of this order",Ui.PRIMARY,canScan("PACKAGE_RECEIPT"),this::startReelScan);
+        if(liveOp==null)button("⌗   Scan reels / trays of this order",Ui.PRIMARY,canScan("PACKAGE_RECEIPT"),this::startReelScan);
         List<String> sides=sideGated()?gateSides():new ArrayList<>();if(reelSide!=null&&!sides.contains(reelSide))reelSide=null;
         if(!sides.isEmpty()){LinearLayout sideRow=Ui.row(this);List<String> opts=new ArrayList<>();opts.add(null);opts.addAll(sides);
             for(String o:opts){boolean on=o==null?reelSide==null:o.equals(reelSide);String label=o==null?"All sides":o+" ("+requiredFor(o).size()+")";
