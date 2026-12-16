@@ -2,6 +2,9 @@ package com.ozak.lasercam;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.NotificationManager;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.SurfaceTexture;
@@ -27,7 +30,8 @@ import java.util.Locale;
 
 /**
  * OZAK laser-station photo source (test app). No laser control and no EIS link: it only takes still photos on request.
- * Runs the HTTP server only while this screen is in the foreground; the screen is kept on.
+ * Runs the HTTP server only while this screen is in the foreground; the screen is kept on, also over the lock screen.
+ * Brightness is left to the phone's own setting, which is kept at the minimum to save battery.
  */
 public final class MainActivity extends Activity implements CameraController.Listener, PhotoServer.Source {
     private static final String ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -78,6 +82,7 @@ public final class MainActivity extends Activity implements CameraController.Lis
 
     @Override protected void onResume() {
         super.onResume(); resumed = true;
+        getSystemService(NotificationManager.class).cancel(BootReceiver.NOTE);
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) { requestPermissions(new String[]{Manifest.permission.CAMERA}, 1); state.setText("Camera permission needed."); return; }
         startCamera(); restartServer(); refresh();
     }
@@ -150,6 +155,13 @@ public final class MainActivity extends Activity implements CameraController.Lis
 
     @Override public void onRequest(String line) { runOnUiThread(() -> { log.setText(new java.text.SimpleDateFormat("HH:mm:ss", Locale.US).format(new java.util.Date()) + "  " + line + "\nPhotos served: " + photos); state.setText(camera.ready() ? "Camera ready (main lens, id " + CameraController.CAMERA_ID + ")" : "Camera not ready"); }); }
 
+    /** From the battery broadcast: BatteryManager.isCharging() reports false on the A21s while it is charging. */
+    private boolean charging() {
+        Intent i = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)); if (i == null) return false;
+        int s = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+        return s == BatteryManager.BATTERY_STATUS_CHARGING || s == BatteryManager.BATTERY_STATUS_FULL;
+    }
+
     @Override public String statusJson() {
         Float l = camera.lockedDiopters(), r = camera.lastResultDiopters();
         BatteryManager bm = (BatteryManager) getSystemService(BATTERY_SERVICE); int battery = bm == null ? -1 : bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
@@ -158,6 +170,6 @@ public final class MainActivity extends Activity implements CameraController.Lis
             + ",\"pixel_orientation\":\"sensor\",\"sensor_orientation_deg\":" + camera.sensorOrientation() + ",\"hardware_level\":\"" + camera.hardwareLevel() + "\""
             + ",\"camera_ready\":" + camera.ready() + ",\"focus_locked\":" + (l != null) + ",\"focus_locked_diopters\":" + (l == null ? "null" : String.format(Locale.US, "%.4f", l))
             + ",\"focus_reported_diopters\":" + (r == null ? "null" : String.format(Locale.US, "%.4f", r)) + ",\"ois\":\"off\",\"jpeg_quality\":95"
-            + ",\"battery_percent\":" + battery + ",\"app_version\":\"" + version + "\"}";
+            + ",\"battery_percent\":" + battery + ",\"charging\":" + charging() + ",\"app_version\":\"" + version + "\"}";
     }
 }
