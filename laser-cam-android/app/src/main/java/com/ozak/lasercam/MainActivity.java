@@ -10,6 +10,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.TextureView;
+import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
@@ -32,6 +33,7 @@ public final class MainActivity extends Activity implements CameraController.Lis
     private static final String ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     private SharedPreferences prefs; private CameraController camera; private PhotoServer server;
     private TextureView preview; private TextView state, address, focus, log; private EditText diopters;
+    private Button tokenMode, newToken;
     private boolean resumed; private int photos;
 
     @Override protected void onCreate(Bundle b) {
@@ -55,7 +57,8 @@ public final class MainActivity extends Activity implements CameraController.Lis
         Button set = button("Set focus"); set.setOnClickListener(v -> setManual()); row.addView(set);
         root.addView(row);
         Button unlock = button("Unlock focus (autofocus preview)"); unlock.setOnClickListener(v -> { prefs.edit().remove("diopters").apply(); camera.setLockedDiopters(null); refresh(); }); root.addView(unlock);
-        Button token = button("New access token"); token.setOnClickListener(v -> { newToken(); restartServer(); refresh(); }); root.addView(token);
+        tokenMode = button(""); tokenMode.setOnClickListener(v -> { prefs.edit().putBoolean("require_token", !tokenRequired()).apply(); restartServer(); refresh(); }); root.addView(tokenMode);
+        newToken = button("New access token"); newToken.setOnClickListener(v -> { newToken(); restartServer(); refresh(); }); root.addView(newToken);
         log = text("", 13); root.addView(log);
         ScrollView scroll = new ScrollView(this); scroll.addView(root); setContentView(scroll);
     }
@@ -63,6 +66,9 @@ public final class MainActivity extends Activity implements CameraController.Lis
     private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
     private TextView text(String s, float size) { TextView t = new TextView(this); t.setText(s); t.setTextSize(size); t.setPadding(0, dp(4), 0, dp(4)); t.setTextIsSelectable(false); return t; }
     private Button button(String s) { Button b = new Button(this); b.setText(s); b.setAllCaps(false); return b; }
+
+    /** Off by default in the test phase (owner decision 2026-12-16): the server is then open to the local network. */
+    private boolean tokenRequired() { return prefs.getBoolean("require_token", false); }
 
     private void newToken() {
         SecureRandom r = new SecureRandom(); StringBuilder s = new StringBuilder();
@@ -100,7 +106,7 @@ public final class MainActivity extends Activity implements CameraController.Lis
 
     private void restartServer() {
         if (server != null) server.stop();
-        server = new PhotoServer(this, prefs.getString("token", ""));
+        server = new PhotoServer(this, tokenRequired() ? prefs.getString("token", "") : null);
         try { server.start(); } catch (Exception e) { server = null; state.setText("Server could not start: " + e.getClass().getSimpleName()); }
     }
 
@@ -121,7 +127,8 @@ public final class MainActivity extends Activity implements CameraController.Lis
 
     private void refresh() {
         String ip = wifiAddress();
-        address.setText((ip == null ? "No Wi-Fi address" : "http://" + ip + ":" + PhotoServer.PORT) + "\nToken: " + prefs.getString("token", "") + (server == null ? "\nServer: stopped" : "\nServer: running while this screen is open"));
+        address.setText((ip == null ? "No Wi-Fi address" : "http://" + ip + ":" + PhotoServer.PORT) + (tokenRequired() ? "\nToken: " + prefs.getString("token", "") : "\nAccess: open on this network (no token)") + (server == null ? "\nServer: stopped" : "\nServer: running while this screen is open"));
+        tokenMode.setText(tokenRequired() ? "Turn the access token off" : "Turn the access token on"); newToken.setVisibility(tokenRequired() ? View.VISIBLE : View.GONE);
         Float l = camera.lockedDiopters(), r = camera.lastResultDiopters();
         focus.setText(l == null ? "Focus: NOT locked — photos are refused until it is locked." : String.format(Locale.US, "Focus locked: %.3f D (≈ %.0f mm)%s", l, l > 0 ? 1000f / l : 0f, r == null ? "" : String.format(Locale.US, " · camera reports %.3f D", r)));
     }

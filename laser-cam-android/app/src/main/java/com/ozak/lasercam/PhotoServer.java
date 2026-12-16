@@ -17,8 +17,9 @@ import java.util.TimeZone;
 
 /**
  * Minimal LAN HTTP server, one request per connection, served only while the app is in the foreground.
- * GET /v1/photo (new still, image/jpeg) and GET /v1/status (JSON). Every request needs "Authorization: Bearer <token>".
- * The token is never logged or returned.
+ * GET /v1/photo (new still, image/jpeg) and GET /v1/status (JSON).
+ * With a token, every request needs "Authorization: Bearer <token>"; the token is never logged or returned.
+ * With token == null the server is open: any device on the same network can take photos (owner decision for the test phase).
  */
 final class PhotoServer {
     static final int PORT = 8765;
@@ -27,7 +28,7 @@ final class PhotoServer {
     private final Source source; private final byte[] token;
     private volatile ServerSocket socket; private Thread thread;
 
-    PhotoServer(Source source, String token) { this.source = source; this.token = ("Bearer " + token).getBytes(StandardCharsets.US_ASCII); }
+    PhotoServer(Source source, String token) { this.source = source; this.token = token == null ? null : ("Bearer " + token).getBytes(StandardCharsets.US_ASCII); }
 
     void start() throws IOException {
         ServerSocket s = new ServerSocket(); s.setReuseAddress(true); s.bind(new InetSocketAddress(PORT)); socket = s;
@@ -52,7 +53,7 @@ final class PhotoServer {
         while ((line = readLine(in)) != null && !line.isEmpty()) { if (++headers > 100) { send(out, 431, "text/plain", "headers", null); return; } int i = line.indexOf(':'); if (i > 0 && line.substring(0, i).trim().equalsIgnoreCase("Authorization")) auth = line.substring(i + 1).trim(); }
         String[] parts = request.split(" "); String method = parts.length > 0 ? parts[0] : "", path = parts.length > 1 ? parts[1] : "";
         int q = path.indexOf('?'); if (q >= 0) path = path.substring(0, q);
-        boolean ok = auth != null && MessageDigest.isEqual(auth.getBytes(StandardCharsets.US_ASCII), token);
+        boolean ok = token == null || auth != null && MessageDigest.isEqual(auth.getBytes(StandardCharsets.US_ASCII), token);
         source.onRequest(method + " " + path + (ok ? "" : " (unauthorized)") + " from " + c.getInetAddress().getHostAddress());
         if (!ok) { send(out, 401, "application/json", "{\"error\":\"unauthorized\"}", null); return; }
         if (!"GET".equals(method)) { send(out, 405, "application/json", "{\"error\":\"method not allowed\"}", null); return; }
